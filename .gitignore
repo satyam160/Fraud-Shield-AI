@@ -1,0 +1,25 @@
+# Python bytecode & environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# macOS metadata
+.DS_Store
+
+# IDE settings
+.vscode/
+.idea/
+
+# Unrelated local workspace files
+Customer_Purchase_Prediction_Project_Report.pdf
+ML_Master_Study_Guide.pdf
+PROJECT_REPORT.md
+benchmark_results_customer_purchase.json
+customer_purchase_benchmark.py
+generate_customer_purchase_pdf.py
+generate_project_report_md.py
+online_shoppers_intention.csv
