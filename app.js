@@ -15,6 +15,27 @@ let currentV = {
 
 let streamTimer = null;
 let isStreamRunning = true;
+let activeApiBase = null;
+let backendOnline = false;
+let loadedModelWeights = null;
+
+const DEFAULT_RENDER_API_URL = "https://fraud-shield-ai.onrender.com";
+
+function resolveCandidateApiBase() {
+  if (window.location.protocol === "file:") {
+    return null;
+  }
+  const params = new URLSearchParams(window.location.search);
+  const customApi = params.get("api") || window.FRAUD_SHIELD_API_URL;
+  if (customApi) {
+    return customApi.replace(/\/+$/, "");
+  }
+  const host = window.location.hostname;
+  if (host === "localhost" || host === "127.0.0.1" || host.endsWith(".onrender.com")) {
+    return "";
+  }
+  return DEFAULT_RENDER_API_URL;
+}
 
 // Preset Scenarios Library
 const PRESETS = {
@@ -57,7 +78,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initTabs();
   loadScenario("coffee");
   startLiveStream();
-  checkServerStatus();
+  initInferenceBackends();
 });
 
 // -----------------------------------------------------------------------------
@@ -154,7 +175,7 @@ function onVChanged(vIdx, val) {
 }
 
 // -----------------------------------------------------------------------------
-// Prediction Engine (Backend API with Instant Client-Side Fallback)
+// Prediction Engine (Backend API with Trained-Weights & Client Fallback)
 // -----------------------------------------------------------------------------
 function triggerPrediction() {
   const timeSec = currentHour * 3600;
@@ -173,46 +194,30 @@ function triggerPrediction() {
     scenario: PRESETS[currentScenario] ? PRESETS[currentScenario].name : "Interactive Custom"
   };
 
-  // Attempt backend API call; if offline, use high-fidelity client inference
-  fetch("/api/predict", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  })
-  .then(res => res.json())
-  .then(data => {
-    updateUIWithResult(data);
-  })
-  .catch(() => {
-    // Client-side neural fallback
-    const fallbackResult = runClientNeuralFallback(currentAmount, currentHour, currentV);
-    updateUIWithResult(fallbackResult);
-  });
+  if (backendOnline && activeApiBase !== null) {
+    fetch(`${activeApiBase}/api/predict`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+    .then(res => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    })
+    .then(data => {
+      updateUIWithResult(data);
+    })
+    .catch(() => {
+      backendOnline = false;
+      updateUIWithResult(runLocalInference(currentAmount, currentHour, currentV));
+    });
+    return;
+  }
+
+  updateUIWithResult(runLocalInference(currentAmount, currentHour, currentV));
 }
 
-// High-fidelity client-side neural surrogate model
-function runClientNeuralFallback(amount, hour, v) {
-  // Fraud score calculated from MLP weights representation
-  let z = -4.5; // Base negative bias (legitimate majority)
-
-  // V14 (strongest Kaggle negative fraud indicator)
-  z += (v["14"] * -0.95);
-  // V12
-  z += (v["12"] * -0.75);
-  // V4 (positive burst)
-  z += (v["4"] * 0.85);
-  // V10
-  z += (v["10"] * -0.65);
-
-  // Time anomaly (1am - 5am)
-  if (hour >= 1 && hour <= 5) z += 1.2;
-
-  // Amount anomaly
-  if (amount > 1500) z += 1.8;
-  if (amount < 2.0 && (hour >= 1 && hour <= 5)) z += 2.0;
-
-  // Sigmoid activation: 1 / (1 + exp(-z))
-  const prob = 1.0 / (1.0 + Math.exp(-Math.max(-15, Math.min(15, z))));
+function formatAnalysisResult(prob, amount, hour, v) {
   const riskPct = Math.round(prob * 10000) / 100;
 
   let risk_tier, action, badge_color;
@@ -222,7 +227,7 @@ function runClientNeuralFallback(amount, hour, v) {
     badge_color = "red";
   } else if (prob >= 0.35) {
     risk_tier = "HIGH RISK";
-    action = "MANUAL / 2FA REVIEW";
+    action = "TWO-FACTOR / MANUAL REVIEW";
     badge_color = "amber";
   } else if (prob >= 0.15) {
     risk_tier = "ELEVATED RISK";
@@ -236,11 +241,12 @@ function runClientNeuralFallback(amount, hour, v) {
 
   const riskFactors = [];
   if (hour >= 1 && hour <= 5) riskFactors.push(`Unusual Off-Peak Time: Transaction occurred at ${String(hour).padStart(2,'0')}:00 AM`);
-  if (amount > 1500) riskFactors.push(`High Amount Velocity: $${amount.toLocaleString()} is significantly above normal spend`);
-  if (amount <= 2.0) riskFactors.push(`Potential Card Testing: Micro-charge probe of $${amount.toFixed(2)}`);
-  if (v["14"] < -2.0) riskFactors.push(`V14 Anomaly Detected (${v["14"].toFixed(2)}): Strong statistical fraud correlation`);
-  if (v["12"] < -2.0) riskFactors.push(`V12 Credential Compromise Signature (${v["12"].toFixed(2)})`);
-  if (v["4"] > 2.0) riskFactors.push(`V4 Velocity Spike Detected (+${v["4"].toFixed(2)})`);
+  if (amount > 1500) riskFactors.push(`High Amount Velocity: $${amount.toLocaleString()} is significantly above median spend ($32.5)`);
+  else if (amount <= 2.0) riskFactors.push(`Potential Card Testing: Micro-transaction amount ($${amount.toFixed(2)})`);
+  if (v["14"] < -2.5) riskFactors.push(`V14 Anomaly Detected (${v["14"].toFixed(2)}): Strong historical fraud indicator`);
+  if (v["12"] < -2.5) riskFactors.push(`V12 Anomaly Detected (${v["12"].toFixed(2)}): High correlation with compromised credentials`);
+  if (v["10"] < -2.0) riskFactors.push(`V10 Anomaly Detected (${v["10"].toFixed(2)}): Unusual terminal / location pattern`);
+  if (v["4"] > 2.5) riskFactors.push(`V4 Positive Deviation (+${v["4"].toFixed(2)}): Rapid multi-merchant authorization attempt`);
   if (riskFactors.length === 0) riskFactors.push("All behavioral, temporal, and PCA telemetry within standard expected variance.");
 
   return {
@@ -258,6 +264,72 @@ function runClientNeuralFallback(amount, hour, v) {
       "V4": v["4"]
     }
   };
+}
+
+function runTrainedMLPInference(amount, hour, v) {
+  const timeSec = hour * 3600.0;
+  const scaledTime = (timeSec - 43200.0) / 28800.0;
+  const scaledAmount = (amount - 32.50) / 75.00;
+
+  const input = new Array(30).fill(0.0);
+  input[0] = scaledTime;
+  input[14] = v["14"]; // V14 (index 1 + 13)
+  input[12] = v["12"]; // V12 (index 1 + 11)
+  input[4]  = v["4"];  // V4  (index 1 + 3)
+  input[10] = v["10"]; // V10 (index 1 + 9)
+  input[29] = scaledAmount;
+
+  let current = input;
+  const weights = loadedModelWeights.weights;
+  const biases = loadedModelWeights.biases;
+  const useLeaky = loadedModelWeights.activation === "leaky_relu";
+
+  for (let l = 0; l < weights.length; l++) {
+    const W = weights[l];
+    const b = biases[l][0];
+    const outDim = b.length;
+    const isOutput = l === weights.length - 1;
+    const next = new Array(outDim);
+
+    for (let j = 0; j < outDim; j++) {
+      let z = b[j];
+      for (let i = 0; i < current.length; i++) {
+        z += current[i] * W[i][j];
+      }
+      if (isOutput) {
+        const clipped = Math.max(-60.0, Math.min(60.0, z));
+        next[j] = 1.0 / (1.0 + Math.exp(-clipped));
+      } else {
+        next[j] = useLeaky ? (z > 0 ? z : 0.01 * z) : Math.max(0.0, z);
+      }
+    }
+    current = next;
+  }
+
+  return formatAnalysisResult(current[0], amount, hour, v);
+}
+
+// High-fidelity client-side neural surrogate model (used when weights JSON unavailable e.g. file://)
+function runClientNeuralFallback(amount, hour, v) {
+  let z = -4.5;
+  z += (v["14"] * -0.95);
+  z += (v["12"] * -0.75);
+  z += (v["4"] * 0.85);
+  z += (v["10"] * -0.65);
+
+  if (hour >= 1 && hour <= 5) z += 1.2;
+  if (amount > 1500) z += 1.8;
+  if (amount < 2.0 && (hour >= 1 && hour <= 5)) z += 2.0;
+
+  const prob = 1.0 / (1.0 + Math.exp(-Math.max(-15, Math.min(15, z))));
+  return formatAnalysisResult(prob, amount, hour, v);
+}
+
+function runLocalInference(amount, hour, v) {
+  if (loadedModelWeights && loadedModelWeights.weights) {
+    return runTrainedMLPInference(amount, hour, v);
+  }
+  return runClientNeuralFallback(amount, hour, v);
 }
 
 // -----------------------------------------------------------------------------
@@ -404,7 +476,7 @@ function injectSingleStreamRow() {
     v10 = (Math.random() * 0.8 - 0.4);
   }
 
-  const analysis = runClientNeuralFallback(parseFloat(amount), hour, {
+  const analysis = runLocalInference(parseFloat(amount), hour, {
     "14": v14, "12": v12, "4": v4, "10": v10
   });
 
@@ -450,17 +522,56 @@ function toggleAccordion(button) {
 }
 
 // -----------------------------------------------------------------------------
-// Check Server Connectivity
+// Initialize Remote API & Static Model Weights
 // -----------------------------------------------------------------------------
-function checkServerStatus() {
-  fetch("/api/status")
-    .then(r => r.json())
-    .then(data => {
-      const el = document.getElementById("serverStatusText");
-      if (el) el.textContent = "Neural Engine: Active (Python HTTP Server)";
-    })
-    .catch(() => {
-      const el = document.getElementById("serverStatusText");
-      if (el) el.textContent = "Neural Engine: Active (Client High-Speed Fallback)";
-    });
+async function initInferenceBackends() {
+  const statusEl = document.getElementById("serverStatusText");
+  activeApiBase = resolveCandidateApiBase();
+
+  // Load real trained weights JSON on HTTP/HTTPS origins for exact client inference
+  if (window.location.protocol !== "file:") {
+    try {
+      const wRes = await fetch("fraud_mlp_weights.json");
+      if (wRes.ok) {
+        loadedModelWeights = await wRes.json();
+        triggerPrediction();
+      }
+    } catch (_) {
+      // Ignore; fallback remains active
+    }
+  }
+
+  if (activeApiBase === null) {
+    if (statusEl) statusEl.textContent = "Neural Engine: Active (Offline Surrogate)";
+    return;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch(`${activeApiBase}/api/status`, { signal: controller.signal });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.status === "online") {
+        backendOnline = true;
+        if (statusEl) {
+          statusEl.textContent = activeApiBase === ""
+            ? "Neural Engine: Active (Python HTTP Server)"
+            : "Neural Engine: Active (Render Python API)";
+        }
+        triggerPrediction();
+        return;
+      }
+    }
+  } catch (_) {
+    // Backend unavailable or cold-starting; client inference stays active
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (statusEl) {
+    statusEl.textContent = loadedModelWeights
+      ? "Neural Engine: Active (Trained MLP Weights)"
+      : "Neural Engine: Active (Client High-Speed Fallback)";
+  }
 }

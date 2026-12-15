@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: fraud-shield-ai
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 server.py
+    healthCheckPath: /api/status
+    autoDeploy: true

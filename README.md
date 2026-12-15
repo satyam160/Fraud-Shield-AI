@@ -50,9 +50,27 @@
 ├── mlp_sklearn_reference.py   # Scikit-Learn MLP reference benchmark
 ├── generate_pdf_report.py     # Formal 11-page PDF project report generator
 ├── Credit_Card_Fraud_Detection_Project_Report.pdf  # Compiled project report
+├── render.yaml                # Render Web Service Blueprint configuration
+├── vercel.json                # Vercel static edge deployment configuration
+├── .vercelignore              # Excludes Python/CSV/PDF assets from Vercel CDN
 ├── requirements.txt           # Python dependencies
 └── nitp_logo.png              # Institute emblem for PDF report cover
 ```
+
+---
+
+## ☁️ Cloud Deployment (Render & Vercel)
+
+### 1. Deploy Backend & Full-Stack UI on Render
+This repository includes a [`render.yaml`](render.yaml) Blueprint configuring `server.py` to bind `0.0.0.0:$PORT` with `/api/status` health checks:
+1. Open [**Render Blueprint Deploy**](https://dashboard.render.com/blueprint/new?repo=https://github.com/satyam160/Fraud-Shield-AI) (or **New + → Web Service** in Render Dashboard).
+2. Connect repository `satyam160/Fraud-Shield-AI` (branch `main`).
+3. Confirm Build Command `pip install -r requirements.txt` and Start Command `python3 server.py`.
+
+### 2. Deploy Frontend Dashboard on Vercel
+This repository includes [`vercel.json`](vercel.json) and [`.vercelignore`](.vercelignore):
+- Import `satyam160/Fraud-Shield-AI` in [Vercel New Project](https://vercel.com/new) with Framework Preset **Other** (root directory `./`) and deploy.
+- On Vercel, the dashboard automatically loads `fraud_mlp_weights.json` (`30 -> 32 -> 16 -> 1` trained neural weights) for zero-latency client inference and connects to the Render REST API when live (`?api=https://<your-render-service>.onrender.com`).
 
 ---
 

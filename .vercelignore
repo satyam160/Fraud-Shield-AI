@@ -1,0 +1,12 @@
+# Exclude backend Python modules, training CSV, and PDF artifacts from Vercel CDN
+__pycache__/
+*.py
+*.pyc
+*.pdf
+*.csv
+nitp_logo.png
+requirements.txt
+render.yaml
+PROJECT_REPORT.md
+.git/
+.gitignore

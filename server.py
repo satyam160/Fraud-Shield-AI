@@ -18,12 +18,13 @@ import os
 import sys
 import json
 import urllib.parse
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 
 from fraud_detector_engine import FraudDetectionEngine
 from data_generator import generate_credit_card_data
 
-PORT = 8080
+HOST = os.environ.get("HOST", "0.0.0.0")
+PORT = int(os.environ.get("PORT", 8080))
 engine = FraudDetectionEngine("fraud_mlp_weights.json")
 
 
@@ -52,7 +53,7 @@ class FraudServerHandler(SimpleHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
-        if path == "/api/status":
+        if path == "/api/status" or path == "/health":
             self.send_json({
                 "status": "online",
                 "model_loaded": True,
@@ -122,13 +123,13 @@ class FraudServerHandler(SimpleHTTPRequestHandler):
             self.send_json({"error": "Endpoint not found"}, status_code=404)
 
 
-def run_server(port=PORT):
+def run_server(port=PORT, host=HOST):
     # Ensure current directory is root for static files
-    server_address = ("127.0.0.1", port)
-    httpd = HTTPServer(server_address, FraudServerHandler)
+    server_address = (host, port)
+    httpd = ThreadingHTTPServer(server_address, FraudServerHandler)
     print(f"\n==================================================================")
     print(f"Credit Card Fraud Detection Web UI & API Server")
-    print(f"Serving locally at: http://localhost:{port}")
+    print(f"Serving at: http://{host}:{port}")
     print(f"Press Ctrl+C to terminate the server.")
     print(f"==================================================================\n")
     try:
@@ -140,4 +141,4 @@ def run_server(port=PORT):
 
 if __name__ == "__main__":
     port_arg = int(sys.argv[1]) if len(sys.argv) > 1 else PORT
-    run_server(port_arg)
+    run_server(port=port_arg, host=HOST)
